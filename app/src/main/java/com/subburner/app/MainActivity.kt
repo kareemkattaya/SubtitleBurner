@@ -148,7 +148,7 @@ class MainActivity : Activity() {
         })
         tvQ.text = "Quality: 23   (lower = better quality, bigger file)"
 
-        cbHw = add(CheckBox(this).apply { text = "Hardware encoding (much faster, bigger file)" })
+        cbHw = add(CheckBox(this).apply { text = "Hardware encoding (much faster, bigger file)"; isChecked = true })
         cbTest = add(CheckBox(this).apply { text = "Test mode: only the first 2 minutes" })
 
         bar = add(ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {

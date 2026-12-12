@@ -17,7 +17,6 @@ import android.provider.OpenableColumns
 import com.arthenica.ffmpegkit.FFmpegKit
 import com.arthenica.ffmpegkit.FFmpegKitConfig
 import com.arthenica.ffmpegkit.FFmpegSession
-import com.arthenica.ffmpegkit.FFprobeKit
 import com.arthenica.ffmpegkit.ReturnCode
 import java.io.File
 import java.nio.ByteBuffer
@@ -94,39 +93,53 @@ class BurnService : Service() {
     // ---------------- main job ----------------
     private fun work(i: Intent) {
         try {
+            BurnState.update(0, "Setting up fonts...")
             FFmpegKitConfig.setFontDirectoryList(this, listOf("/system/fonts"), null)
 
             val name = i.getStringExtra(X_NAME) ?: "output"
             val test = i.getBooleanExtra(X_TEST, false)
+            BurnState.update(0, "Reading subtitle...")
             val subPath = prepareSub(Uri.parse(i.getStringExtra(X_SUB)), i.getStringExtra(X_SUBENC) ?: "Auto")
+            BurnState.update(0, "Opening video...")
             val inArg = FFmpegKitConfig.getSafParameterForRead(this, Uri.parse(i.getStringExtra(X_VIDEO)))
 
-            var total = FFprobeKit.getMediaInformation(inArg).mediaInformation?.duration?.toDoubleOrNull() ?: 0.0
-            if (test && (total == 0.0 || total > 120)) total = 120.0
+            // Total length is read from FFmpeg's own log ("Duration: hh:mm:ss") - no separate probe step
+            var total = if (test) 120.0 else 0.0
+            var gotDuration = false
+            val durRe = Regex("Duration:\\s*(\\d+):(\\d+):([\\d.]+)")
 
             val outFile = File(cacheDir, "out.mp4")
             outFile.delete()
             val args = buildArgs(i, inArg, subPath, outFile, test)
-            BurnState.update(0, "Encoding...")
+            BurnState.update(0, "Starting FFmpeg...")
 
             FFmpegKit.executeWithArgumentsAsync(
                 args.toTypedArray(),
                 { session -> onDone(session, outFile, name) },
-                { log -> addLog(log.message) },
+                { log ->
+                    addLog(log.message)
+                    if (!gotDuration) {
+                        val m = durRe.find(log.message ?: "")
+                        if (m != null) {
+                            gotDuration = true
+                            val d = m.groupValues[1].toDouble() * 3600 + m.groupValues[2].toDouble() * 60 +
+                                m.groupValues[3].toDouble()
+                            total = if (test) minOf(d, 120.0) else d
+                        }
+                    }
+                },
                 { st ->
                     val t = st.time.toDouble() / 1000.0
                     val sp = st.speed.toDouble()
-                    if (total > 0) {
-                        val pct = (t / total * 100).toInt().coerceIn(0, 100)
-                        if (pct != lastPct) {
-                            lastPct = pct
-                            val spStr = "%.2f".format(sp)
-                            val eta = if (sp > 0) "  ETA " + fmt((total - t) / sp) else ""
-                            val msg = "$pct%  speed ${spStr}x$eta"
-                            BurnState.update(pct, msg)
-                            getSystemService(NotificationManager::class.java)
-                                .notify(NID, notif(msg, pct, true))
-                        }
+                    val spStr = "%.2f".format(sp)
+                    val pct = if (total > 0) (t / total * 100).toInt().coerceIn(0, 100) else 0
+                    val key = if (total > 0) pct else (t / 10).toInt()
+                    if (key != lastPct) {
+                        lastPct = key
+                        val eta = if (sp > 0 && total > 0) "  ETA " + fmt((total - t) / sp) else ""
+                        val msg = if (total > 0) "$pct%  speed ${spStr}x$eta" else "${fmt(t)} done  speed ${spStr}x"
+                        BurnState.update(pct, msg)
+                        getSystemService(NotificationManager::class.java).notify(NID, notif(msg, pct, true))
                     }
                 }
             )
