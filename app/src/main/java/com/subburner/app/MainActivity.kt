@@ -252,7 +252,6 @@ class MainActivity : Activity() {
             putExtra(BurnService.X_HW, cbHw.isChecked)
             putExtra(BurnService.X_TEST, cbTest.isChecked)
         }
-        BurnState.begin()
         startForegroundService(i)
     }
 
