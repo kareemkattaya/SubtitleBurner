@@ -17,6 +17,7 @@ import android.provider.OpenableColumns
 import com.arthenica.ffmpegkit.FFmpegKit
 import com.arthenica.ffmpegkit.FFmpegKitConfig
 import com.arthenica.ffmpegkit.FFmpegSession
+import com.arthenica.ffmpegkit.FFprobeKit
 import com.arthenica.ffmpegkit.ReturnCode
 import java.io.File
 import java.nio.ByteBuffer
@@ -45,6 +46,8 @@ class BurnService : Service() {
         const val X_HW = "hw"
         const val X_TEST = "test"
         const val X_CONVERT = "convert"
+        const val X_COPY = "copy"
+        const val X_HWDEC = "hwdec"
         private const val CH = "burn"
         private const val NID = 1
     }
@@ -116,6 +119,23 @@ class BurnService : Service() {
             BurnState.update(0, "Opening video...")
             val inArg = FFmpegKitConfig.getSafParameterForRead(this, Uri.parse(i.getStringExtra(X_VIDEO)))
 
+            // Quick look at the video (codec + height) - guarded by a timeout so it can never block the job
+            var vCodec = ""
+            var vHeight = 0L
+            val probe = Thread {
+                try {
+                    val info = FFprobeKit.getMediaInformation(inArg).mediaInformation
+                    val v = info?.streams?.firstOrNull { it.type == "video" }
+                    vCodec = v?.codec ?: ""
+                    vHeight = v?.height ?: 0L
+                } catch (e: Throwable) {
+                    // ignore: we simply fall back to defaults
+                }
+            }
+            probe.start()
+            probe.join(15000)
+            if (vCodec.isNotEmpty()) addLog("Video: $vCodec, height $vHeight")
+
             // Total length is read from FFmpeg's own log ("Duration: hh:mm:ss") - no separate probe step
             var total = if (test) 60.0 else 0.0
             var gotDuration = false
@@ -123,7 +143,7 @@ class BurnService : Service() {
 
             val outFile = File(cacheDir, "out.mp4")
             outFile.delete()
-            val args = buildArgs(i, inArg, subPath, outFile, test)
+            val args = buildArgs(i, inArg, subPath, outFile, test, vCodec, vHeight)
             BurnState.update(0, "Starting FFmpeg...")
             startMs = System.currentTimeMillis()
             lastUi = 0L
@@ -188,7 +208,9 @@ class BurnService : Service() {
         }
     }
 
-    private fun buildArgs(i: Intent, inArg: String, subPath: String, out: File, test: Boolean): List<String> {
+    private fun buildArgs(
+        i: Intent, inArg: String, subPath: String, out: File, test: Boolean, vCodec: String, vHeight: Long
+    ): List<String> {
         val size = i.getIntExtra(X_SIZE, 28)
         val outline = i.getIntExtra(X_OUTLINE, 2)
         val font = i.getStringExtra(X_FONT) ?: ""
@@ -206,17 +228,31 @@ class BurnService : Service() {
             vf = "subtitles=$subPath:fontsdir=$fontsDir:force_style='$style'"
         }
         // Phone hardware encoders usually top out at 1080p, so "Original" is capped at 1080p in hardware mode.
+        val copy = convert && i.getBooleanExtra(X_COPY, false)
+        val hwDec = !copy && i.getBooleanExtra(X_HWDEC, false)
+        val decoder = if (!hwDec) "" else when (vCodec) {
+            "hevc" -> "hevc_mediacodec"
+            "h264" -> "h264_mediacodec"
+            else -> ""
+        }
         val scaleF = when {
+            copy -> ""
             scaleH > 0 -> "scale=-2:$scaleH"
-            hw -> "scale=-2:'min(ih,1080)'"
+            hw && (vHeight <= 0L || vHeight > 1080L) -> "scale=-2:'min(ih,1080)'"
             else -> ""
         }
         if (scaleF.isNotEmpty()) vf = if (vf.isEmpty()) scaleF else "$scaleF,$vf"
 
-        val a = mutableListOf("-hide_banner", "-y", "-i", inArg)
+        val a = mutableListOf("-hide_banner", "-y")
+        if (decoder.isNotEmpty()) a += listOf("-c:v", decoder)   // hardware decoding
+        a += listOf("-i", inArg)
         if (vf.isNotEmpty()) a += listOf("-vf", vf)
         a += "-sn"
-        if (hw) {
+        if (copy) {
+            // No re-encode: only the audio is converted, so this takes minutes instead of hours
+            a += listOf("-c:v", "copy")
+            if (vCodec == "hevc") a += listOf("-tag:v", "hvc1")
+        } else if (hw) {
             // Hardware encoder has no CRF, so map the quality slider to a bitrate
             val kbps = (6000 * 0.9.pow((crf - 16).toDouble())).toInt().coerceAtLeast(500)
             a += listOf("-c:v", if (h265) "hevc_mediacodec" else "h264_mediacodec", "-b:v", "${kbps}k", "-g", "60")
@@ -225,7 +261,7 @@ class BurnService : Service() {
                 "-pix_fmt", "yuv420p")
             if (h265) a += listOf("-x265-params", "log-level=error")
         }
-        if (h265) a += listOf("-tag:v", "hvc1")
+        if (h265 && !copy) a += listOf("-tag:v", "hvc1")
         a += listOf("-c:a", "aac", "-b:a", "192k", "-ac", "2", "-movflags", "+faststart")
         if (test) a += listOf("-ss", testStart.toString(), "-t", "60")
         a += out.absolutePath

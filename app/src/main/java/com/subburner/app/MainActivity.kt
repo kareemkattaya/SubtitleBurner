@@ -50,6 +50,8 @@ class MainActivity : Activity() {
     private lateinit var spEnc: Spinner
     private lateinit var seekQ: SeekBar
     private lateinit var cbHw: CheckBox
+    private lateinit var cbCopy: CheckBox
+    private lateinit var cbHwDec: CheckBox
     private lateinit var cbTest: CheckBox
     private lateinit var bar: ProgressBar
     private lateinit var btnStart: Button
@@ -114,6 +116,8 @@ class MainActivity : Activity() {
                 val vis = if (on) View.GONE else View.VISIBLE
                 subFileBox.visibility = vis
                 subStyleBox.visibility = vis
+                cbCopy.visibility = if (on) View.VISIBLE else View.GONE
+                if (!on) cbCopy.isChecked = false
                 title = if (on) "Video Converter" else "Subtitle Burner"
                 val cur = etName.text.toString()
                 val from = if (on) "_sub" else "_converted"
@@ -173,7 +177,12 @@ class MainActivity : Activity() {
         })
         tvQ.text = "Quality: 23   (lower = better quality, bigger file)"
 
+        cbCopy = add(CheckBox(this).apply {
+            text = "Copy video, only convert audio (fastest, minutes not hours)"
+            visibility = View.GONE
+        })
         cbHw = add(CheckBox(this).apply { text = "Hardware encoding (much faster, bigger file)"; isChecked = true })
+        cbHwDec = add(CheckBox(this).apply { text = "Hardware decoding (faster; turn off if it fails)" })
         cbTest = add(CheckBox(this).apply { text = "Test mode: 1 minute starting at the first subtitle" })
 
         bar = add(ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
@@ -278,6 +287,8 @@ class MainActivity : Activity() {
             putExtra(BurnService.X_SUBENC, encodings[spEnc.selectedItemPosition])
             putExtra(BurnService.X_HW, cbHw.isChecked)
             putExtra(BurnService.X_TEST, cbTest.isChecked)
+            putExtra(BurnService.X_COPY, cbCopy.isChecked)
+            putExtra(BurnService.X_HWDEC, cbHwDec.isChecked)
         }
         startForegroundService(i)
     }
