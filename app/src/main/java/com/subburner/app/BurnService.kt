@@ -117,14 +117,16 @@ class BurnService : Service() {
                 subPath = prepareSub(Uri.parse(i.getStringExtra(X_SUB)), i.getStringExtra(X_SUBENC) ?: "Auto")
             }
             BurnState.update(0, "Opening video...")
-            val inArg = FFmpegKitConfig.getSafParameterForRead(this, Uri.parse(i.getStringExtra(X_VIDEO)))
+            val videoUri = Uri.parse(i.getStringExtra(X_VIDEO))
+            // A SAF parameter can only be opened once, so the probe and the real run each get their own.
+            val probeArg = FFmpegKitConfig.getSafParameterForRead(this, videoUri)
 
             // Quick look at the video (codec + height) - guarded by a timeout so it can never block the job
             var vCodec = ""
             var vHeight = 0L
             val probe = Thread {
                 try {
-                    val info = FFprobeKit.getMediaInformation(inArg).mediaInformation
+                    val info = FFprobeKit.getMediaInformation(probeArg).mediaInformation
                     val v = info?.streams?.firstOrNull { it.type == "video" }
                     vCodec = v?.codec ?: ""
                     vHeight = v?.height ?: 0L
@@ -135,6 +137,7 @@ class BurnService : Service() {
             probe.start()
             probe.join(15000)
             if (vCodec.isNotEmpty()) addLog("Video: $vCodec, height $vHeight")
+            val inArg = FFmpegKitConfig.getSafParameterForRead(this, videoUri)
 
             // Total length is read from FFmpeg's own log ("Duration: hh:mm:ss") - no separate probe step
             var total = if (test) 60.0 else 0.0
