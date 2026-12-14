@@ -24,3 +24,11 @@ which FFmpeg features were found: subtitles / x264 / x265 / hardware.
 - "subtitles MISSING": that library build has no libass. Use a "full-gpl" build.
 - "x265 MISSING": H.265 will not work; use H.264 or a "full-gpl" build.
 Send me the exact error text and I will adjust the project.
+
+## Fonts
+The app bundles the Tajawal font (SIL Open Font License, see `app/src/main/assets/fonts/Tajawal-OFL.txt`)
+because Android has no usable font configuration for FFmpeg's subtitle renderer. It covers Arabic and Latin text.
+
+## Convert only
+Tick "Convert only (no subtitles)" to use the app as a plain video converter
+(codec, quality, speed, resolution, hardware encoding all still apply; audio becomes AAC stereo).

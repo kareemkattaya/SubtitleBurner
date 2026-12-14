@@ -22,6 +22,9 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.pow
 
 /** Foreground service: keeps the encode alive while the screen is off / app is in background. */
@@ -41,13 +44,20 @@ class BurnService : Service() {
         const val X_SUBENC = "subenc"
         const val X_HW = "hw"
         const val X_TEST = "test"
+        const val X_CONVERT = "convert"
         private const val CH = "burn"
         private const val NID = 1
     }
 
     private var wake: PowerManager.WakeLock? = null
     private val tail = ArrayDeque<String>()
-    private var lastPct = -1
+    private val subLog = ArrayDeque<String>()
+    private val subRe = Regex("(?i)libass|fontconfig|Parsed_subtitles|\\bfont|ass_|subtitle")
+    private var lastUi = 0L
+    private var subInfo = ""
+    private var fontsDir = ""
+    private var testStart = 0.0
+    private var startMs = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -76,7 +86,7 @@ class BurnService : Service() {
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
         )
         val b = Notification.Builder(this, CH)
-            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setSmallIcon(R.drawable.ic_stat)
             .setContentTitle("Subtitle Burner")
             .setContentText(text)
             .setContentIntent(open)
@@ -93,18 +103,21 @@ class BurnService : Service() {
     // ---------------- main job ----------------
     private fun work(i: Intent) {
         try {
-            BurnState.update(0, "Setting up fonts...")
-            FFmpegKitConfig.setFontDirectoryList(this, listOf("/system/fonts"), null)
-
             val name = i.getStringExtra(X_NAME) ?: "output"
             val test = i.getBooleanExtra(X_TEST, false)
-            BurnState.update(0, "Reading subtitle...")
-            val subPath = prepareSub(Uri.parse(i.getStringExtra(X_SUB)), i.getStringExtra(X_SUBENC) ?: "Auto")
+            val convert = i.getBooleanExtra(X_CONVERT, false)
+            var subPath = ""
+            if (!convert) {
+                BurnState.update(0, "Setting up fonts...")
+                fontsDir = prepareFonts()
+                BurnState.update(0, "Reading subtitle...")
+                subPath = prepareSub(Uri.parse(i.getStringExtra(X_SUB)), i.getStringExtra(X_SUBENC) ?: "Auto")
+            }
             BurnState.update(0, "Opening video...")
             val inArg = FFmpegKitConfig.getSafParameterForRead(this, Uri.parse(i.getStringExtra(X_VIDEO)))
 
             // Total length is read from FFmpeg's own log ("Duration: hh:mm:ss") - no separate probe step
-            var total = if (test) 120.0 else 0.0
+            var total = if (test) 60.0 else 0.0
             var gotDuration = false
             val durRe = Regex("Duration:\\s*(\\d+):(\\d+):([\\d.]+)")
 
@@ -112,6 +125,8 @@ class BurnService : Service() {
             outFile.delete()
             val args = buildArgs(i, inArg, subPath, outFile, test)
             BurnState.update(0, "Starting FFmpeg...")
+            startMs = System.currentTimeMillis()
+            lastUi = 0L
 
             FFmpegKit.executeWithArgumentsAsync(
                 args.toTypedArray(),
@@ -124,22 +139,33 @@ class BurnService : Service() {
                             gotDuration = true
                             val d = m.groupValues[1].toDouble() * 3600 + m.groupValues[2].toDouble() * 60 +
                                 m.groupValues[3].toDouble()
-                            total = if (test) minOf(d, 120.0) else d
+                            total = if (test) 60.0 else d
                         }
                     }
                 },
                 { st ->
-                    val t = st.time.toDouble() / 1000.0
-                    val sp = st.speed.toDouble()
-                    val spStr = "%.2f".format(sp)
-                    val pct = if (total > 0) (t / total * 100).toInt().coerceIn(0, 100) else 0
-                    val key = if (total > 0) pct else (t / 10).toInt()
-                    if (key != lastPct) {
-                        lastPct = key
-                        val eta = if (sp > 0 && total > 0) "  ETA " + fmt((total - t) / sp) else ""
-                        val msg = if (total > 0) "$pct%  speed ${spStr}x$eta" else "${fmt(t)} done  speed ${spStr}x"
+                    val now = System.currentTimeMillis()
+                    if (now - lastUi >= 1500) {
+                        lastUi = now
+                        val t = st.time.toDouble() / 1000.0
+                        val sp = st.speed.toDouble()
+                        val spStr = "%.2f".format(sp)
+                        val elapsed = (now - startMs) / 1000.0
+                        val pct = if (total > 0) (t / total * 100).toInt().coerceIn(0, 100) else 0
+                        val msg: String
+                        val brief: String
+                        if (total > 0 && sp > 0) {
+                            val remain = ((total - t) / sp).coerceAtLeast(0.0)
+                            val endsAt = SimpleDateFormat("h:mm a", Locale.getDefault())
+                                .format(Date(now + (remain * 1000).toLong()))
+                            msg = "$pct%  \u2022  ${spStr}x\nElapsed ${fmt(elapsed)}  \u2022  ETA ${fmt(remain)}  \u2022  ends ~$endsAt"
+                            brief = "$pct%  \u2022  ETA ${fmt(remain)}"
+                        } else {
+                            msg = "${fmt(t)} processed  \u2022  ${spStr}x\nElapsed ${fmt(elapsed)}"
+                            brief = "${fmt(t)} processed"
+                        }
                         BurnState.update(pct, msg)
-                        getSystemService(NotificationManager::class.java).notify(NID, notif(msg, pct, true))
+                        getSystemService(NotificationManager::class.java).notify(NID, notif(brief, pct, true))
                     }
                 }
             )
@@ -155,6 +181,10 @@ class BurnService : Service() {
             if (line.isBlank()) continue
             tail.addLast(line)
             if (tail.size > 14) tail.removeFirst()
+            if (subRe.containsMatchIn(line) && !line.startsWith("Subtitle file:")) {
+                subLog.addLast(line)
+                if (subLog.size > 20) subLog.removeFirst()
+            }
         }
     }
 
@@ -168,12 +198,18 @@ class BurnService : Service() {
         val preset = i.getStringExtra(X_PRESET) ?: "veryfast"
         val scaleH = when (i.getStringExtra(X_SCALE)) { "1080p" -> 1080; "720p" -> 720; "480p" -> 480; else -> 0 }
 
-        var style = "FontSize=$size,Outline=$outline"
-        if (font.isNotBlank()) style += ",FontName=$font"
-        var vf = "subtitles=$subPath:force_style='$style'"
-        if (scaleH > 0) vf = "scale=-2:$scaleH,$vf"
+        // Android has no usable fontconfig here, so we ship a font and name it explicitly.
+        val convert = i.getBooleanExtra(X_CONVERT, false)
+        var vf = ""
+        if (!convert) {
+            val style = "FontSize=$size,Outline=$outline,FontName=" + (if (font.isNotBlank()) font else "Tajawal")
+            vf = "subtitles=$subPath:fontsdir=$fontsDir:force_style='$style'"
+        }
+        if (scaleH > 0) vf = if (vf.isEmpty()) "scale=-2:$scaleH" else "scale=-2:$scaleH,$vf"
 
-        val a = mutableListOf("-hide_banner", "-y", "-i", inArg, "-vf", vf, "-sn")
+        val a = mutableListOf("-hide_banner", "-y", "-i", inArg)
+        if (vf.isNotEmpty()) a += listOf("-vf", vf)
+        a += "-sn"
         if (hw) {
             // Hardware encoder has no CRF, so map the quality slider to a bitrate
             val kbps = (6000 * 0.9.pow((crf - 16).toDouble())).toInt().coerceAtLeast(500)
@@ -185,9 +221,21 @@ class BurnService : Service() {
         }
         if (h265) a += listOf("-tag:v", "hvc1")
         a += listOf("-c:a", "aac", "-b:a", "192k", "-ac", "2", "-movflags", "+faststart")
-        if (test) a += listOf("-t", "120")
+        if (test) a += listOf("-ss", testStart.toString(), "-t", "60")
         a += out.absolutePath
         return a
+    }
+
+    /** Copies the bundled fonts (assets/fonts) into app cache so libass can read them. */
+    private fun prepareFonts(): String {
+        val dir = File(cacheDir, "fonts")
+        dir.mkdirs()
+        for (n in assets.list("fonts") ?: emptyArray()) {
+            if (!n.endsWith(".ttf", true) && !n.endsWith(".otf", true)) continue
+            val f = File(dir, n)
+            if (!f.exists()) assets.open("fonts/$n").use { i -> f.outputStream().use { o -> i.copyTo(o) } }
+        }
+        return dir.absolutePath
     }
 
     /** Copies the subtitle into app cache as UTF-8 (fixes Arabic subtitles saved in old encodings). */
@@ -224,6 +272,13 @@ class BurnService : Service() {
         }
         val f = File(cacheDir, "sub.$ext")
         f.writeText(text, Charsets.UTF_8)
+        val cues = Regex("-->").findAll(text).count()
+        val first = Regex("(\\d+:\\d+:\\d+[,.]\\d+)\\s*-->").find(text)?.groupValues?.get(1) ?: "none"
+        first.split(":", ",", ".").takeIf { it.size >= 3 }?.let {
+            testStart = maxOf(0.0, (it[0].toIntOrNull() ?: 0) * 3600.0 + (it[1].toIntOrNull() ?: 0) * 60.0 +
+                (it[2].toIntOrNull() ?: 0) - 3.0)
+        }
+        subInfo = "Subtitle file: ${text.length} chars, $cues cues, first cue at $first"
         return f.absolutePath
     }
 
@@ -263,7 +318,8 @@ class BurnService : Service() {
     }
 
     private fun complete(ok: Boolean, msg: String) {
-        BurnState.end(ok, msg, if (ok) "" else tail.joinToString("\n"))
+        val diag = listOf(subInfo) + subLog + (if (ok) emptyList<String>() else tail.toList())
+        BurnState.end(ok, msg, diag.filter { it.isNotBlank() }.joinToString("\n"))
         try { wake?.release() } catch (ignored: Exception) {}
         stopForeground(STOP_FOREGROUND_REMOVE)
         getSystemService(NotificationManager::class.java).notify(NID + 1, notif(msg, 100, false))

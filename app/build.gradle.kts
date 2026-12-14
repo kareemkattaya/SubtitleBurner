@@ -11,9 +11,32 @@ android {
         applicationId = "com.subburner.app"
         minSdk = 29
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
+        versionName = (project.findProperty("versionName") as String?) ?: "1.0"
         ndk { abiFilters += "arm64-v8a" }   // modern phones only -> smaller APK
+    }
+
+    // Release signing: key comes from environment variables (GitHub secrets). Falls back to the debug key.
+    val hasKey = System.getenv("KEYSTORE_FILE") != null
+    signingConfigs {
+        create("release") {
+            if (hasKey) {
+                storeFile = file(System.getenv("KEYSTORE_FILE"))
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = "subburner"
+                keyPassword = System.getenv("KEYSTORE_PASSWORD")
+            }
+        }
+    }
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName(if (hasKey) "release" else "debug")
+        }
+    }
+    lint {
+        checkReleaseBuilds = false
+        abortOnError = false
     }
 
     compileOptions {

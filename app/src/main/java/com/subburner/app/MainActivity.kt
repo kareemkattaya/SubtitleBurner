@@ -54,6 +54,9 @@ class MainActivity : Activity() {
     private lateinit var bar: ProgressBar
     private lateinit var btnStart: Button
     private lateinit var btnCancel: Button
+    private lateinit var cbConvert: CheckBox
+    private lateinit var subFileBox: LinearLayout
+    private lateinit var subStyleBox: LinearLayout
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -85,7 +88,9 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(20), dp(16), dp(28))
         }
-        fun <T : View> add(v: T): T { root.addView(v); return v }
+        var target: LinearLayout = root
+        fun <T : View> add(v: T): T { target.addView(v); return v }
+        fun box() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         fun label(t: String) = add(TextView(this).apply { text = t; textSize = 13f; setPadding(0, dp(14), 0, dp(2)) })
         fun spinner(items: List<String>, sel: Int) = Spinner(this).apply {
             adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, items)
@@ -103,22 +108,42 @@ class MainActivity : Activity() {
         add(Button(this).apply { text = "Choose video"; setOnClickListener { pick(1) } })
         tvVideo = add(TextView(this).apply { text = "-" })
 
+        cbConvert = add(CheckBox(this).apply {
+            text = "Convert only (no subtitles)"
+            setOnCheckedChangeListener { _, on ->
+                val vis = if (on) View.GONE else View.VISIBLE
+                subFileBox.visibility = vis
+                subStyleBox.visibility = vis
+                title = if (on) "Video Converter" else "Subtitle Burner"
+                val cur = etName.text.toString()
+                val from = if (on) "_sub" else "_converted"
+                val to = if (on) "_converted" else "_sub"
+                if (cur.endsWith(from)) etName.setText(cur.removeSuffix(from) + to)
+            }
+        })
+
+        subFileBox = add(box())
+        target = subFileBox
         label("Subtitle file (.srt / .ass / .vtt)")
         add(Button(this).apply { text = "Choose subtitle"; setOnClickListener { pick(2) } })
         tvSub = add(TextView(this).apply { text = "-" })
+        target = root
 
         label("Output name (saved to Movies/SubtitleBurner)")
         etName = add(field("name", def = "output"))
 
+        subStyleBox = add(box())
+        target = subStyleBox
         label("Font size")
         etSize = add(field("28", num = true, def = "28"))
         label("Outline")
         etOutline = add(field("2", num = true, def = "2"))
-        label("Font name (optional)")
-        etFont = add(field("e.g. Noto Naskh Arabic"))
+        label("Font name (leave empty to use the built-in Tajawal)")
+        etFont = add(field("Tajawal"))
 
         label("Subtitle encoding")
         spEnc = add(spinner(encodings, 0))
+        target = root
 
         label("Video codec")
         val rb264 = RadioButton(this).apply { text = "H.264"; id = View.generateViewId() }
@@ -149,12 +174,12 @@ class MainActivity : Activity() {
         tvQ.text = "Quality: 23   (lower = better quality, bigger file)"
 
         cbHw = add(CheckBox(this).apply { text = "Hardware encoding (much faster, bigger file)"; isChecked = true })
-        cbTest = add(CheckBox(this).apply { text = "Test mode: only the first 2 minutes" })
+        cbTest = add(CheckBox(this).apply { text = "Test mode: 1 minute starting at the first subtitle" })
 
         bar = add(ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100; setPadding(0, dp(16), 0, 0)
         })
-        tvStatus = add(TextView(this).apply { text = "Ready" })
+        tvStatus = add(TextView(this).apply { text = "Ready"; textSize = 16f; setPadding(0, dp(8), 0, dp(8)) })
 
         val row = add(LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL })
         btnStart = Button(this).apply { text = "Start"; setOnClickListener { start() } }
@@ -213,7 +238,7 @@ class MainActivity : Activity() {
         if (requestCode == 1) {
             videoUri = uri
             tvVideo.text = name
-            etName.setText(name.substringBeforeLast('.') + "_sub")
+            etName.setText(name.substringBeforeLast('.') + (if (cbConvert.isChecked) "_converted" else "_sub"))
         } else {
             subUri = uri
             tvSub.text = name
@@ -232,14 +257,16 @@ class MainActivity : Activity() {
         val v = videoUri
         val s = subUri
         if (v == null) { toast("Choose a video first"); return }
-        if (s == null) { toast("Choose a subtitle file first"); return }
+        val convert = cbConvert.isChecked
+        if (!convert && s == null) { toast("Choose a subtitle file first"); return }
         val name = etName.text.toString().trim().removeSuffix(".mp4")
             .replace(Regex("[\\\\/:*?\"<>|]"), "_")
         if (name.isEmpty()) { toast("Type an output name"); return }
 
         val i = Intent(this, BurnService::class.java).apply {
             putExtra(BurnService.X_VIDEO, v.toString())
-            putExtra(BurnService.X_SUB, s.toString())
+            putExtra(BurnService.X_SUB, s?.toString() ?: "")
+            putExtra(BurnService.X_CONVERT, convert)
             putExtra(BurnService.X_NAME, name)
             putExtra(BurnService.X_SIZE, etSize.text.toString().toIntOrNull() ?: 28)
             putExtra(BurnService.X_OUTLINE, etOutline.text.toString().toIntOrNull() ?: 2)
