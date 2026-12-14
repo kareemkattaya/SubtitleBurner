@@ -138,8 +138,8 @@ class MainActivity : Activity() {
         etSize = add(field("28", num = true, def = "28"))
         label("Outline")
         etOutline = add(field("2", num = true, def = "2"))
-        label("Font name (leave empty to use the built-in Tajawal)")
-        etFont = add(field("Tajawal"))
+        label("Font name (leave empty to use the built-in DejaVu Sans)")
+        etFont = add(field("DejaVu Sans"))
 
         label("Subtitle encoding")
         spEnc = add(spinner(encodings, 0))

@@ -26,7 +26,7 @@ which FFmpeg features were found: subtitles / x264 / x265 / hardware.
 Send me the exact error text and I will adjust the project.
 
 ## Fonts
-The app bundles the Tajawal font (SIL Open Font License, see `app/src/main/assets/fonts/Tajawal-OFL.txt`)
+The app bundles the DejaVu Sans font (free license, see `app/src/main/assets/fonts/DejaVu-LICENSE.txt`)
 because Android has no usable font configuration for FFmpeg's subtitle renderer. It covers Arabic and Latin text.
 
 ## Convert only

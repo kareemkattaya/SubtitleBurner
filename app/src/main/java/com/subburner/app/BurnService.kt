@@ -52,7 +52,7 @@ class BurnService : Service() {
     private var wake: PowerManager.WakeLock? = null
     private val tail = ArrayDeque<String>()
     private val subLog = ArrayDeque<String>()
-    private val subRe = Regex("(?i)libass|fontconfig|Parsed_subtitles|\\bfont|ass_|subtitle")
+    private val subRe = Regex("(?i)libass|fontconfig|Parsed_subtitles|\\bfont|ass_|subtitle|Video:")
     private var lastUi = 0L
     private var subInfo = ""
     private var fontsDir = ""
@@ -202,10 +202,16 @@ class BurnService : Service() {
         val convert = i.getBooleanExtra(X_CONVERT, false)
         var vf = ""
         if (!convert) {
-            val style = "FontSize=$size,Outline=$outline,FontName=" + (if (font.isNotBlank()) font else "Tajawal")
+            val style = "FontSize=$size,Outline=$outline,FontName=" + (if (font.isNotBlank()) font else "DejaVu Sans")
             vf = "subtitles=$subPath:fontsdir=$fontsDir:force_style='$style'"
         }
-        if (scaleH > 0) vf = if (vf.isEmpty()) "scale=-2:$scaleH" else "scale=-2:$scaleH,$vf"
+        // Phone hardware encoders usually top out at 1080p, so "Original" is capped at 1080p in hardware mode.
+        val scaleF = when {
+            scaleH > 0 -> "scale=-2:$scaleH"
+            hw -> "scale=-2:'min(ih,1080)'"
+            else -> ""
+        }
+        if (scaleF.isNotEmpty()) vf = if (vf.isEmpty()) scaleF else "$scaleF,$vf"
 
         val a = mutableListOf("-hide_banner", "-y", "-i", inArg)
         if (vf.isNotEmpty()) a += listOf("-vf", vf)
@@ -213,7 +219,7 @@ class BurnService : Service() {
         if (hw) {
             // Hardware encoder has no CRF, so map the quality slider to a bitrate
             val kbps = (6000 * 0.9.pow((crf - 16).toDouble())).toInt().coerceAtLeast(500)
-            a += listOf("-c:v", if (h265) "hevc_mediacodec" else "h264_mediacodec", "-b:v", "${kbps}k")
+            a += listOf("-c:v", if (h265) "hevc_mediacodec" else "h264_mediacodec", "-b:v", "${kbps}k", "-g", "60")
         } else {
             a += listOf("-c:v", if (h265) "libx265" else "libx264", "-preset", preset, "-crf", crf.toString(),
                 "-pix_fmt", "yuv420p")
